@@ -78,6 +78,7 @@ public class JdbcClientProjection implements ClientProjection {
         JOIN applications a ON a.id = c.application_id
         JOIN environments e ON e.code = c.environment
         JOIN client_resources cr ON cr.client_registration_id = c.id
+        JOIN api_resources r ON r.id = cr.resource_id AND r.application_id = c.application_id
         JOIN api_roles ar ON ar.resource_id = cr.resource_id
         JOIN role_assignments ra ON ra.role_id = ar.id
         JOIN client_grant_types g ON g.client_registration_id = c.id AND g.grant_type = 'AUTHORIZATION_CODE'

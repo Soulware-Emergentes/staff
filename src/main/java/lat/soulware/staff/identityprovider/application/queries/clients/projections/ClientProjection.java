@@ -27,8 +27,9 @@ public interface ClientProjection extends Projection {
 
     /**
      * @param criteria the groups
-     * @return the clients that log people into the APIs any of the groups holds a role on, by environment name and
-     *     then application name, empty when none
+     * @return the clients that log people into their own application's API, where any of the groups holds a
+     *     role, by environment name and then application name, empty when none. A role on another
+     *     application's API the client also reaches does not count.
      */
     List<LaunchableClientResult> findLaunchable(ClientsOfGroups criteria);
 }
