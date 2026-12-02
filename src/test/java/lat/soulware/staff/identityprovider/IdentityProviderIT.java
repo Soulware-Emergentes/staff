@@ -54,6 +54,9 @@ class IdentityProviderIT extends PostgresIntegrationTest {
     private static final String API = "sgt-api-dev";
     private static final String FIELD_AGENT = "mcortes";
     private static final String FIELD_AGENT_ID = "13ae9db8-212f-466b-89ae-23e418ded4ac";
+    /** A field agent taken out of the group every person belongs to, so holding no role in poi. */
+    private static final String FIELD_AGENT_OUTSIDE_EVERYONE = "lquintero";
+    private static final String EVERYONE = "a1f0e6c2-3b7d-4c1e-8a92-0d4f5b6c7e06";
     private static final String DEVELOPER = "devuser";
     private static final String CODE_VERIFIER = "a-code-verifier-long-enough-for-pkce-0123456789abcdef";
 
@@ -210,8 +213,18 @@ class IdentityProviderIT extends PostgresIntegrationTest {
 
         assertThat(planning.getAudience()).containsExactly("poi-api-dev");
         assertThat(planning.getClaimAsStringList("roles")).containsExactly("planner");
-        assertThat(planning.getClaimAsStringList("eligible_roles")).containsExactlyInAnyOrder("admin", "analyst", "planner");
-        assertThat(errorOf(this.authorize(session, "openid poi-api-dev"))).isEqualTo("invalid_scope");
+        assertThat(planning.getClaimAsStringList("eligible_roles")).containsExactlyInAnyOrder("admin", "analyst", "member", "planner");
+    }
+
+    @Test
+    void sgtsBffLogsAFieldAgentIntoPoiAsAMember() throws Exception {
+        MockHttpSession session = this.logIn(FIELD_AGENT);
+
+        Jwt tasks = this.accessToken(this.authorize(session, "openid poi-api-dev act-as:member"));
+
+        assertThat(tasks.getSubject()).isEqualTo(FIELD_AGENT_ID);
+        assertThat(tasks.getAudience()).containsExactly("poi-api-dev");
+        assertThat(tasks.getClaimAsStringList("roles")).containsExactly("member");
     }
 
     @Test
@@ -488,7 +501,8 @@ class IdentityProviderIT extends PostgresIntegrationTest {
 
     @Test
     void theHubLeavesOutApplicationsThePersonHoldsNoRoleOn() throws Exception {
-        MockHttpSession session = this.logIn(FIELD_AGENT);
+        this.leaveEveryone(FIELD_AGENT_OUTSIDE_EVERYONE);
+        MockHttpSession session = this.logIn(FIELD_AGENT_OUTSIDE_EVERYONE);
 
         this.mockMvc.perform(get("/").session(session))
             .andExpect(status().isOk())
@@ -512,7 +526,8 @@ class IdentityProviderIT extends PostgresIntegrationTest {
 
     @Test
     void aHubCardForAnApplicationThePersonCannotOpenGoesBackToTheHub() throws Exception {
-        MockHttpSession session = this.logIn(FIELD_AGENT);
+        this.leaveEveryone(FIELD_AGENT_OUTSIDE_EVERYONE);
+        MockHttpSession session = this.logIn(FIELD_AGENT_OUTSIDE_EVERYONE);
 
         this.mockMvc.perform(get("/opening").queryParam("client", "poi-web-dev").session(session))
             .andExpect(redirectedUrl("/"));
@@ -651,6 +666,14 @@ class IdentityProviderIT extends PostgresIntegrationTest {
             .andReturn()
             .getResponse()
             .getRedirectedUrl();
+    }
+
+    private void leaveEveryone(String username) {
+        this.jdbc.update("""
+            DELETE FROM group_members
+            WHERE group_id = ?::uuid AND person_id = (SELECT id FROM people WHERE username = ?)""",
+            EVERYONE, username
+        );
     }
 
     private MockHttpSession logIn(String username) throws Exception {
