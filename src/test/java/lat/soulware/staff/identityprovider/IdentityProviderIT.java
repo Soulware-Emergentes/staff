@@ -243,7 +243,8 @@ class IdentityProviderIT extends PostgresIntegrationTest {
 
     @Test
     void aPersonWithNoRoleOnTheBeneficiaryRegistryGetsNoTokenForIt() throws Exception {
-        MockHttpSession session = this.logIn("dvalencia");
+        this.keepOnlyEveryone(ONLY_A_MEMBER);
+        MockHttpSession session = this.logIn(ONLY_A_MEMBER);
 
         assertThat(errorOf(this.authorize(session, "beneficiarios-api-dev"))).isEqualTo("access_denied");
     }
@@ -539,11 +540,7 @@ class IdentityProviderIT extends PostgresIntegrationTest {
 
     @Test
     void aRoleOnAnotherApplicationsApiAClientReachesDoesNotPutItOnTheHub() throws Exception {
-        this.jdbc.update("""
-            DELETE FROM group_members
-            WHERE group_id <> ?::uuid AND person_id = (SELECT id FROM people WHERE username = ?)""",
-            EVERYONE, ONLY_A_MEMBER
-        );
+        this.keepOnlyEveryone(ONLY_A_MEMBER);
         MockHttpSession session = this.logIn(ONLY_A_MEMBER);
 
         this.mockMvc.perform(get("/").session(session))
@@ -693,6 +690,15 @@ class IdentityProviderIT extends PostgresIntegrationTest {
         this.jdbc.update("""
             DELETE FROM group_members
             WHERE group_id = ?::uuid AND person_id = (SELECT id FROM people WHERE username = ?)""",
+            EVERYONE, username
+        );
+    }
+
+    /** Takes the person out of every group but Everyone, so they hold only poi's member role. */
+    private void keepOnlyEveryone(String username) {
+        this.jdbc.update("""
+            DELETE FROM group_members
+            WHERE group_id <> ?::uuid AND person_id = (SELECT id FROM people WHERE username = ?)""",
             EVERYONE, username
         );
     }
