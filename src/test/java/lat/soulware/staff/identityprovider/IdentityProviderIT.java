@@ -65,6 +65,7 @@ class IdentityProviderIT extends PostgresIntegrationTest {
     private static final String FIELD_AGENT_OUTSIDE_EVERYONE = "lquintero";
     /** A field agent taken out of every group but the one every person belongs to, so only a member of poi. */
     private static final String ONLY_A_MEMBER = "wcaro";
+    private static final String GM_ASSISTANT = "dvalencia";
     private static final String EVERYONE = "a1f0e6c2-3b7d-4c1e-8a92-0d4f5b6c7e06";
     private static final String DEVELOPER = "devuser";
     private static final String CODE_VERIFIER = "a-code-verifier-long-enough-for-pkce-0123456789abcdef";
@@ -547,18 +548,32 @@ class IdentityProviderIT extends PostgresIntegrationTest {
     }
 
     @Test
-    void aRoleOnAnotherApplicationsApiAClientReachesDoesNotPutItOnTheHub() throws Exception {
+    void aRoleAnApplicationDoesNotOpenForLeavesItOffTheHub() throws Exception {
         this.keepOnlyEveryone(ONLY_A_MEMBER);
         MockHttpSession session = this.logIn(ONLY_A_MEMBER);
 
         this.mockMvc.perform(get("/").session(session))
             .andExpect(status().isOk())
             .andExpect(content().string(allOf(
-                containsString("href=\"/opening?client=poi-bff-dev\""),
+                not(containsString("poi-bff-dev")),
                 not(containsString("sgt-bff-dev"))
             )));
+        this.mockMvc.perform(get("/opening").queryParam("client", "poi-bff-dev").session(session))
+            .andExpect(redirectedUrl("/"));
         this.mockMvc.perform(get("/opening").queryParam("client", "sgt-bff-dev").session(session))
             .andExpect(redirectedUrl("/"));
+    }
+
+    @Test
+    void aGeneralManagementAssistantFindsPoiOnTheHubAsAnAnalyst() throws Exception {
+        MockHttpSession session = this.logIn(GM_ASSISTANT);
+
+        this.mockMvc.perform(get("/").session(session))
+            .andExpect(status().isOk())
+            .andExpect(content().string(allOf(
+                containsString("href=\"/opening?client=sgt-bff-dev\""),
+                containsString("href=\"/opening?client=poi-bff-dev\"")
+            )));
     }
 
     @Test
