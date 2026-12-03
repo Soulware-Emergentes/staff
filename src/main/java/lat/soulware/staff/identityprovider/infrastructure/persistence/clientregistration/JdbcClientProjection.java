@@ -78,10 +78,15 @@ public class JdbcClientProjection implements ClientProjection {
         JOIN applications a ON a.id = c.application_id
         JOIN environments e ON e.code = c.environment
         JOIN client_resources cr ON cr.client_registration_id = c.id
+        JOIN api_resources r ON r.id = cr.resource_id AND r.application_id = c.application_id
         JOIN api_roles ar ON ar.resource_id = cr.resource_id
         JOIN role_assignments ra ON ra.role_id = ar.id
         JOIN client_grant_types g ON g.client_registration_id = c.id AND g.grant_type = 'AUTHORIZATION_CODE'
         WHERE c.home_uri IS NOT NULL AND ra.group_id IN (:groupIds)
+          AND (
+              NOT EXISTS (SELECT 1 FROM client_launch_roles l WHERE l.client_registration_id = c.id)
+              OR EXISTS (SELECT 1 FROM client_launch_roles l WHERE l.client_registration_id = c.id AND l.role_id = ar.id)
+          )
         ORDER BY environment_name, application_name, c.client_id""";
 
     private final NamedParameterJdbcTemplate jdbc;

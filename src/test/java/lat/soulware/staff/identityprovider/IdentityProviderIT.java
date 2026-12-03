@@ -18,6 +18,7 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.Base64;
+import java.util.Map;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -41,7 +42,7 @@ import lat.soulware.staff.support.PostgresIntegrationTest;
 /**
  * Drives staff the way its clients do: discovery, a login with PKCE for one API, acting as one role
  * at a time, renewing a login, and the refusals when the person holds no role there. sgt's BFF is a
- * confidential client that logs people in; poi's frontend is a public one.
+ * confidential client that logs people in, and so is poi's.
  */
 @SpringBootTest
 @AutoConfigureMockMvc
@@ -50,10 +51,22 @@ class IdentityProviderIT extends PostgresIntegrationTest {
     private static final String CLIENT_ID = "sgt-bff-dev";
     private static final String CLIENT_SECRET = "sgt-bff-dev-secret";
     private static final String LOGOUT_REDIRECT_URI = "http://localhost:4200/";
-    private static final String POI_REDIRECT_URI = "http://localhost:4201/callback";
+    private static final String POI_CLIENT_ID = "poi-bff-dev";
+    private static final String POI_CLIENT_SECRET = "poi-bff-dev-secret";
+    private static final String POI_REDIRECT_URI = "http://localhost:4201/bff/callback";
+    private static final String PUBLIC_CLIENT_ID = "poi-public-test";
+    private static final String PUBLIC_REDIRECT_URI = "http://localhost:4201/callback";
+    /** The secret of each confidential client that logs people in, by its client id. */
+    private static final Map<String, String> SECRETS = Map.of(CLIENT_ID, CLIENT_SECRET, POI_CLIENT_ID, POI_CLIENT_SECRET);
     private static final String API = "sgt-api-dev";
     private static final String FIELD_AGENT = "mcortes";
     private static final String FIELD_AGENT_ID = "13ae9db8-212f-466b-89ae-23e418ded4ac";
+    /** A field agent taken out of the group every person belongs to, so holding no role in poi. */
+    private static final String FIELD_AGENT_OUTSIDE_EVERYONE = "lquintero";
+    /** A field agent taken out of every group but the one every person belongs to, so only a member of poi. */
+    private static final String ONLY_A_MEMBER = "wcaro";
+    private static final String GM_ASSISTANT = "dvalencia";
+    private static final String EVERYONE = "a1f0e6c2-3b7d-4c1e-8a92-0d4f5b6c7e06";
     private static final String DEVELOPER = "devuser";
     private static final String CODE_VERIFIER = "a-code-verifier-long-enough-for-pkce-0123456789abcdef";
 
@@ -205,13 +218,23 @@ class IdentityProviderIT extends PostgresIntegrationTest {
     void eachFrontendLogsPeopleIntoItsOwnApi() throws Exception {
         MockHttpSession session = this.logIn(DEVELOPER);
 
-        String redirect = this.authorize(session, "poi-web-dev", POI_REDIRECT_URI, "openid poi-api-dev act-as:planner");
-        Jwt planning = this.accessToken("poi-web-dev", POI_REDIRECT_URI, redirect);
+        String redirect = this.authorize(session, "poi-bff-dev", POI_REDIRECT_URI, "openid poi-api-dev act-as:planner");
+        Jwt planning = this.accessToken("poi-bff-dev", POI_REDIRECT_URI, redirect);
 
         assertThat(planning.getAudience()).containsExactly("poi-api-dev");
         assertThat(planning.getClaimAsStringList("roles")).containsExactly("planner");
-        assertThat(planning.getClaimAsStringList("eligible_roles")).containsExactlyInAnyOrder("admin", "analyst", "planner");
-        assertThat(errorOf(this.authorize(session, "openid poi-api-dev"))).isEqualTo("invalid_scope");
+        assertThat(planning.getClaimAsStringList("eligible_roles")).containsExactlyInAnyOrder("admin", "analyst", "member", "planner");
+    }
+
+    @Test
+    void sgtsBffLogsAFieldAgentIntoPoiAsAMember() throws Exception {
+        MockHttpSession session = this.logIn(FIELD_AGENT);
+
+        Jwt tasks = this.accessToken(this.authorize(session, "openid poi-api-dev act-as:member"));
+
+        assertThat(tasks.getSubject()).isEqualTo(FIELD_AGENT_ID);
+        assertThat(tasks.getAudience()).containsExactly("poi-api-dev");
+        assertThat(tasks.getClaimAsStringList("roles")).containsExactly("member");
     }
 
     @Test
@@ -228,7 +251,8 @@ class IdentityProviderIT extends PostgresIntegrationTest {
 
     @Test
     void aPersonWithNoRoleOnTheBeneficiaryRegistryGetsNoTokenForIt() throws Exception {
-        MockHttpSession session = this.logIn("dvalencia");
+        this.keepOnlyEveryone(ONLY_A_MEMBER);
+        MockHttpSession session = this.logIn(ONLY_A_MEMBER);
 
         assertThat(errorOf(this.authorize(session, "beneficiarios-api-dev"))).isEqualTo("access_denied");
     }
@@ -314,10 +338,11 @@ class IdentityProviderIT extends PostgresIntegrationTest {
 
     @Test
     void aPublicClientGetsNoRefreshToken() throws Exception {
+        this.registerPublicPoiClient();
         MockHttpSession session = this.logIn(DEVELOPER);
 
-        String redirect = this.authorize(session, "poi-web-dev", POI_REDIRECT_URI, "openid poi-api-dev act-as:planner");
-        JsonNode tokens = this.tokensFor("poi-web-dev", POI_REDIRECT_URI, redirect);
+        String redirect = this.authorize(session, PUBLIC_CLIENT_ID, PUBLIC_REDIRECT_URI, "openid poi-api-dev act-as:planner");
+        JsonNode tokens = this.tokensFor(PUBLIC_CLIENT_ID, PUBLIC_REDIRECT_URI, redirect);
 
         assertThat(tokens.get("access_token")).isNotNull();
         assertThat(tokens.get("refresh_token")).isNull();
@@ -429,13 +454,13 @@ class IdentityProviderIT extends PostgresIntegrationTest {
 
     @Test
     void theLoginFormLeavesProductionUnnamed() throws Exception {
-        this.jdbc.update("UPDATE client_registrations SET environment = 'prod' WHERE client_id = ?", "poi-web-dev");
+        this.jdbc.update("UPDATE client_registrations SET environment = 'prod' WHERE client_id = ?", "poi-bff-dev");
         MockHttpSession session = new MockHttpSession();
 
         this.mockMvc.perform(get("/oauth2/authorize")
                 .accept(MediaType.TEXT_HTML)
                 .queryParam("response_type", "code")
-                .queryParam("client_id", "poi-web-dev")
+                .queryParam("client_id", "poi-bff-dev")
                 .queryParam("scope", "openid poi-api-dev")
                 .queryParam("redirect_uri", POI_REDIRECT_URI)
                 .queryParam("state", "state")
@@ -481,20 +506,21 @@ class IdentityProviderIT extends PostgresIntegrationTest {
                 containsString("Hello, Dev"),
                 containsString("Dev User"),
                 containsString("href=\"/opening?client=sgt-bff-dev\""),
-                containsString("href=\"/opening?client=poi-web-dev\""),
+                containsString("href=\"/opening?client=poi-bff-dev\""),
                 containsString("Development")
             )));
     }
 
     @Test
     void theHubLeavesOutApplicationsThePersonHoldsNoRoleOn() throws Exception {
-        MockHttpSession session = this.logIn(FIELD_AGENT);
+        this.leaveEveryone(FIELD_AGENT_OUTSIDE_EVERYONE);
+        MockHttpSession session = this.logIn(FIELD_AGENT_OUTSIDE_EVERYONE);
 
         this.mockMvc.perform(get("/").session(session))
             .andExpect(status().isOk())
             .andExpect(content().string(allOf(
                 containsString("href=\"/opening?client=sgt-bff-dev\""),
-                not(containsString("poi-web-dev"))
+                not(containsString("poi-bff-dev"))
             )));
     }
 
@@ -512,12 +538,42 @@ class IdentityProviderIT extends PostgresIntegrationTest {
 
     @Test
     void aHubCardForAnApplicationThePersonCannotOpenGoesBackToTheHub() throws Exception {
-        MockHttpSession session = this.logIn(FIELD_AGENT);
+        this.leaveEveryone(FIELD_AGENT_OUTSIDE_EVERYONE);
+        MockHttpSession session = this.logIn(FIELD_AGENT_OUTSIDE_EVERYONE);
 
-        this.mockMvc.perform(get("/opening").queryParam("client", "poi-web-dev").session(session))
+        this.mockMvc.perform(get("/opening").queryParam("client", "poi-bff-dev").session(session))
             .andExpect(redirectedUrl("/"));
         this.mockMvc.perform(get("/opening").queryParam("client", "sgt-service-dev").session(session))
             .andExpect(redirectedUrl("/"));
+    }
+
+    @Test
+    void aRoleAnApplicationDoesNotOpenForLeavesItOffTheHub() throws Exception {
+        this.keepOnlyEveryone(ONLY_A_MEMBER);
+        MockHttpSession session = this.logIn(ONLY_A_MEMBER);
+
+        this.mockMvc.perform(get("/").session(session))
+            .andExpect(status().isOk())
+            .andExpect(content().string(allOf(
+                not(containsString("poi-bff-dev")),
+                not(containsString("sgt-bff-dev"))
+            )));
+        this.mockMvc.perform(get("/opening").queryParam("client", "poi-bff-dev").session(session))
+            .andExpect(redirectedUrl("/"));
+        this.mockMvc.perform(get("/opening").queryParam("client", "sgt-bff-dev").session(session))
+            .andExpect(redirectedUrl("/"));
+    }
+
+    @Test
+    void aGeneralManagementAssistantFindsPoiOnTheHubAsAnAnalyst() throws Exception {
+        MockHttpSession session = this.logIn(GM_ASSISTANT);
+
+        this.mockMvc.perform(get("/").session(session))
+            .andExpect(status().isOk())
+            .andExpect(content().string(allOf(
+                containsString("href=\"/opening?client=sgt-bff-dev\""),
+                containsString("href=\"/opening?client=poi-bff-dev\"")
+            )));
     }
 
     @Test
@@ -653,6 +709,51 @@ class IdentityProviderIT extends PostgresIntegrationTest {
             .getRedirectedUrl();
     }
 
+    private void leaveEveryone(String username) {
+        this.jdbc.update("""
+            DELETE FROM group_members
+            WHERE group_id = ?::uuid AND person_id = (SELECT id FROM people WHERE username = ?)""",
+            EVERYONE, username
+        );
+    }
+
+    /** Takes the person out of every group but Everyone, so they hold only poi's member role. */
+    private void keepOnlyEveryone(String username) {
+        this.jdbc.update("""
+            DELETE FROM group_members
+            WHERE group_id <> ?::uuid AND person_id = (SELECT id FROM people WHERE username = ?)""",
+            EVERYONE, username
+        );
+    }
+
+    /** A browser app logging people into poi with no secret, which the dev seed no longer registers. */
+    private void registerPublicPoiClient() {
+        this.jdbc.update("""
+            INSERT INTO client_registrations (id, client_id, application_id, environment, kind, secret_hash, home_uri)
+            SELECT gen_random_uuid(), ?, application_id, environment, 'PUBLIC', NULL, NULL
+            FROM client_registrations WHERE client_id = ?""",
+            PUBLIC_CLIENT_ID, POI_CLIENT_ID
+        );
+        this.jdbc.update("""
+            INSERT INTO client_grant_types (client_registration_id, grant_type)
+            SELECT id, 'AUTHORIZATION_CODE' FROM client_registrations WHERE client_id = ?""",
+            PUBLIC_CLIENT_ID
+        );
+        this.jdbc.update("""
+            INSERT INTO client_redirect_uris (client_registration_id, uri, kind)
+            SELECT id, ?, 'LOGIN' FROM client_registrations WHERE client_id = ?""",
+            PUBLIC_REDIRECT_URI, PUBLIC_CLIENT_ID
+        );
+        this.jdbc.update("""
+            INSERT INTO client_resources (client_registration_id, resource_id)
+            SELECT public.id, poi.resource_id
+            FROM client_registrations public, client_resources poi
+                JOIN client_registrations bff ON bff.id = poi.client_registration_id
+            WHERE public.client_id = ? AND bff.client_id = ?""",
+            PUBLIC_CLIENT_ID, POI_CLIENT_ID
+        );
+    }
+
     private MockHttpSession logIn(String username) throws Exception {
         return (MockHttpSession) this.mockMvc.perform(formLogin().user(username).password(DEV_PASSWORD))
             .andReturn()
@@ -695,13 +796,13 @@ class IdentityProviderIT extends PostgresIntegrationTest {
         return this.tokensFor(CLIENT_ID, REDIRECT_URI, redirect);
     }
 
-    /** Exchanges the code as the client would: sgt's BFF with its secret, poi's frontend with none. */
+    /** Exchanges the code as the client would: a BFF with its secret, a public client with none. */
     private JsonNode tokensFor(String clientId, String redirectUri, String redirect) throws Exception {
         String code = parametersOf(redirect).getFirst("code");
         assertThat(code).as("code in %s", redirect).isNotNull();
 
         String body = this.mockMvc.perform(post("/oauth2/token")
-                .with(request -> CLIENT_ID.equals(clientId) ? httpBasic(CLIENT_ID, CLIENT_SECRET).postProcessRequest(request) : request)
+                .with(request -> SECRETS.containsKey(clientId) ? httpBasic(clientId, SECRETS.get(clientId)).postProcessRequest(request) : request)
                 .contentType(MediaType.APPLICATION_FORM_URLENCODED)
                 .param("grant_type", "authorization_code")
                 .param("code", code)
